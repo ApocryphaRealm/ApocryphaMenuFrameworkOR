@@ -86,10 +86,20 @@ namespace
 	}
 
 	// ---- vtable hooks (MinHook on the function the vtable slot points at; shared by every instance) --------------
+	// Installed ONCE, under one lock (Nexus bug 1184024, 1.0.7): two threads that built DXGI factories at the same
+	// moment both passed the old unlocked "original already set" test; the second MH_CreateHook failed (the hook
+	// already existed) and the failure branch cleared the SHARED original while the first thread's hook stayed
+	// enabled, so the next CreateSwapChainForHwnd called address zero. Now the test and the install happen under
+	// g_hookLock, the original is written only from a local after MH_CreateHook succeeded, and a failed attempt never
+	// clears a pointer another call set (the one undo - a hook created but not enabled - is never live). HookSlot never calls itself or anything that takes g_hookLock, so a plain mutex is safe.
+	std::mutex g_hookLock;
+
 	template <class T>
 	bool HookSlot(void* a_object, std::size_t a_index, void* a_detour, T& a_original, const char* a_what)
 	{
+		std::scoped_lock lock(g_hookLock);
 		if (a_original) {
+			logger::debug("hook {}: already installed - nothing to do (thread {})", a_what, GetCurrentThreadId());
 			return true;
 		}
 		if (!a_object) {
@@ -101,13 +111,35 @@ namespace
 			logger::error("hook {}: vtable slot {} is empty", a_what, a_index);
 			return false;
 		}
-		if (MH_CreateHook(target, a_detour, reinterpret_cast<void**>(&a_original)) != MH_OK ||
-			MH_EnableHook(target) != MH_OK) {
-			logger::error("hook {}: MinHook failed at {}", a_what, target);
-			a_original = nullptr;
+		void* original = nullptr;
+		if (const auto st = MH_CreateHook(target, a_detour, &original); st != MH_OK || !original) {
+			// Nothing was installed by this call; the shared original is left exactly as it was.
+			logger::error("hook {}: MinHook could not create the hook at {} ({}); left as it was", a_what, target, static_cast<int>(st));
 			return false;
 		}
-		logger::info("hooked {} at {}", a_what, target);
+		// Publish the original BEFORE enabling: the detour can run on another thread the moment the hook is live.
+		a_original = reinterpret_cast<T>(original);
+		if (const auto st = MH_EnableHook(target); st != MH_OK) {
+			// Not live, so the detour cannot run; take the created hook back out so a later attempt starts clean.
+			MH_RemoveHook(target);
+			a_original = nullptr;
+			logger::error("hook {}: MinHook could not enable the hook at {} ({}); removed", a_what, target, static_cast<int>(st));
+			return false;
+		}
+		logger::info("hooked {} at {} (thread {})", a_what, target, GetCurrentThreadId());
+		return true;
+	}
+
+	// A detour whose original is somehow missing refuses the call instead of calling address zero (logged once each).
+	template <class T>
+	bool OriginalMissing(T a_original, std::atomic_bool& a_logged, const char* a_what)
+	{
+		if (a_original) {
+			return false;
+		}
+		if (!a_logged.exchange(true)) {
+			logger::error("{}: the original function is missing - the call is refused instead of calling address zero", a_what);
+		}
 		return true;
 	}
 
@@ -282,6 +314,10 @@ namespace
 	// ---- detours ----------------------------------------------------------------------------------------------------
 	HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* a_this, UINT a_sync, UINT a_flags)
 	{
+		static std::atomic_bool logged{ false };
+		if (OriginalMissing(o_Present, logged, "IDXGISwapChain::Present")) {
+			return DXGI_ERROR_INVALID_CALL;
+		}
 		if (!t_inPresent && !(a_flags & DXGI_PRESENT_TEST)) {
 			t_inPresent = true;
 			Render(a_this);
@@ -294,6 +330,10 @@ namespace
 
 	HRESULT STDMETHODCALLTYPE hk_Present1(IDXGISwapChain1* a_this, UINT a_sync, UINT a_flags, const DXGI_PRESENT_PARAMETERS* a_params)
 	{
+		static std::atomic_bool logged{ false };
+		if (OriginalMissing(o_Present1, logged, "IDXGISwapChain1::Present1")) {
+			return DXGI_ERROR_INVALID_CALL;
+		}
 		if (!t_inPresent && !(a_flags & DXGI_PRESENT_TEST)) {
 			t_inPresent = true;
 			Render(a_this);
@@ -306,6 +346,10 @@ namespace
 
 	HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* a_this, UINT a_count, UINT a_w, UINT a_h, DXGI_FORMAT a_fmt, UINT a_flags)
 	{
+		static std::atomic_bool logged{ false };
+		if (OriginalMissing(o_ResizeBuffers, logged, "IDXGISwapChain::ResizeBuffers")) {
+			return DXGI_ERROR_INVALID_CALL;
+		}
 		const bool ours = g_ready && a_this == g_swapChain;
 		if (ours) {
 			WaitIdle();
@@ -359,6 +403,10 @@ namespace
 
 	HRESULT STDMETHODCALLTYPE hk_CreateSwapChain(IDXGIFactory* a_this, IUnknown* a_device, DXGI_SWAP_CHAIN_DESC* a_desc, IDXGISwapChain** a_out)
 	{
+		static std::atomic_bool logged{ false };
+		if (OriginalMissing(o_CreateSwapChain, logged, "IDXGIFactory::CreateSwapChain")) {
+			return DXGI_ERROR_INVALID_CALL;
+		}
 		const HRESULT hr = o_CreateSwapChain(a_this, a_device, a_desc, a_out);
 		if (SUCCEEDED(hr) && a_out && *a_out) {
 			CaptureQueue(a_device, "CreateSwapChain");
@@ -370,6 +418,10 @@ namespace
 	HRESULT STDMETHODCALLTYPE hk_CreateSwapChainForHwnd(IDXGIFactory2* a_this, IUnknown* a_device, HWND a_hwnd, const DXGI_SWAP_CHAIN_DESC1* a_desc,
 		const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* a_fs, IDXGIOutput* a_output, IDXGISwapChain1** a_out)
 	{
+		static std::atomic_bool logged{ false };
+		if (OriginalMissing(o_CreateSwapChainForHwnd, logged, "IDXGIFactory2::CreateSwapChainForHwnd")) {
+			return DXGI_ERROR_INVALID_CALL;
+		}
 		const HRESULT hr = o_CreateSwapChainForHwnd(a_this, a_device, a_hwnd, a_desc, a_fs, a_output, a_out);
 		if (SUCCEEDED(hr) && a_out && *a_out) {
 			CaptureQueue(a_device, "CreateSwapChainForHwnd");
@@ -398,6 +450,10 @@ namespace
 
 	HRESULT WINAPI hk_CreateDXGIFactory(REFIID a_riid, void** a_out)
 	{
+		static std::atomic_bool logged{ false };
+		if (OriginalMissing(o_CreateDXGIFactory, logged, "dxgi!CreateDXGIFactory")) {
+			return DXGI_ERROR_INVALID_CALL;
+		}
 		const HRESULT hr = o_CreateDXGIFactory(a_riid, a_out);
 		if (SUCCEEDED(hr) && a_out) {
 			HookFactory(*a_out);
@@ -407,6 +463,10 @@ namespace
 
 	HRESULT WINAPI hk_CreateDXGIFactory1(REFIID a_riid, void** a_out)
 	{
+		static std::atomic_bool logged{ false };
+		if (OriginalMissing(o_CreateDXGIFactory1, logged, "dxgi!CreateDXGIFactory1")) {
+			return DXGI_ERROR_INVALID_CALL;
+		}
 		const HRESULT hr = o_CreateDXGIFactory1(a_riid, a_out);
 		if (SUCCEEDED(hr) && a_out) {
 			HookFactory(*a_out);
@@ -416,6 +476,10 @@ namespace
 
 	HRESULT WINAPI hk_CreateDXGIFactory2(UINT a_flags, REFIID a_riid, void** a_out)
 	{
+		static std::atomic_bool logged{ false };
+		if (OriginalMissing(o_CreateDXGIFactory2, logged, "dxgi!CreateDXGIFactory2")) {
+			return DXGI_ERROR_INVALID_CALL;
+		}
 		const HRESULT hr = o_CreateDXGIFactory2(a_flags, a_riid, a_out);
 		if (SUCCEEDED(hr) && a_out) {
 			HookFactory(*a_out);
