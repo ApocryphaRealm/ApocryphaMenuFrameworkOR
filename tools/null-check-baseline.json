@@ -1,0 +1,17 @@
+{
+  "_doc": "Ramp baseline for tools/null_check_gate.py (Oblivion Remastered AMF): the first measurement, 2026-12-05, 1.0.8. The unchecked count may only fall; lower total_unchecked as reads are guarded and delete this file at zero.",
+  "measured": "2026-12-05",
+  "version": "1.0.8",
+  "total_unchecked": 677,
+  "unchecked_by_class": {
+    "internal": 108,
+    "other-mod": 20,
+    "d3d-win32": 56,
+    "game": 19
+  },
+  "export_params_by_status": {
+    "CHECKED": 693,
+    "UNCHECKED": 474,
+    "NULLABLE-BY-API": 206
+  }
+}

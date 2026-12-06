@@ -130,17 +130,18 @@ namespace
 		return true;
 	}
 
-	// A detour whose original is somehow missing refuses the call instead of calling address zero (logged once each).
+	// True when a detour's original is there. A detour whose original is somehow missing refuses the call instead of
+	// calling address zero (logged once each).
 	template <class T>
-	bool OriginalMissing(T a_original, std::atomic_bool& a_logged, const char* a_what)
+	bool OriginalPresent(T a_original, std::atomic_bool& a_logged, const char* a_what)
 	{
 		if (a_original) {
-			return false;
+			return true;
 		}
 		if (!a_logged.exchange(true)) {
 			logger::error("{}: the original function is missing - the call is refused instead of calling address zero", a_what);
 		}
-		return true;
+		return false;
 	}
 
 	// ---- GPU sync -------------------------------------------------------------------------------------------------
@@ -315,7 +316,7 @@ namespace
 	HRESULT STDMETHODCALLTYPE hk_Present(IDXGISwapChain* a_this, UINT a_sync, UINT a_flags)
 	{
 		static std::atomic_bool logged{ false };
-		if (OriginalMissing(o_Present, logged, "IDXGISwapChain::Present")) {
+		if (!OriginalPresent(o_Present, logged, "IDXGISwapChain::Present")) {
 			return DXGI_ERROR_INVALID_CALL;
 		}
 		if (!t_inPresent && !(a_flags & DXGI_PRESENT_TEST)) {
@@ -331,7 +332,7 @@ namespace
 	HRESULT STDMETHODCALLTYPE hk_Present1(IDXGISwapChain1* a_this, UINT a_sync, UINT a_flags, const DXGI_PRESENT_PARAMETERS* a_params)
 	{
 		static std::atomic_bool logged{ false };
-		if (OriginalMissing(o_Present1, logged, "IDXGISwapChain1::Present1")) {
+		if (!OriginalPresent(o_Present1, logged, "IDXGISwapChain1::Present1")) {
 			return DXGI_ERROR_INVALID_CALL;
 		}
 		if (!t_inPresent && !(a_flags & DXGI_PRESENT_TEST)) {
@@ -347,7 +348,7 @@ namespace
 	HRESULT STDMETHODCALLTYPE hk_ResizeBuffers(IDXGISwapChain* a_this, UINT a_count, UINT a_w, UINT a_h, DXGI_FORMAT a_fmt, UINT a_flags)
 	{
 		static std::atomic_bool logged{ false };
-		if (OriginalMissing(o_ResizeBuffers, logged, "IDXGISwapChain::ResizeBuffers")) {
+		if (!OriginalPresent(o_ResizeBuffers, logged, "IDXGISwapChain::ResizeBuffers")) {
 			return DXGI_ERROR_INVALID_CALL;
 		}
 		const bool ours = g_ready && a_this == g_swapChain;
@@ -404,7 +405,7 @@ namespace
 	HRESULT STDMETHODCALLTYPE hk_CreateSwapChain(IDXGIFactory* a_this, IUnknown* a_device, DXGI_SWAP_CHAIN_DESC* a_desc, IDXGISwapChain** a_out)
 	{
 		static std::atomic_bool logged{ false };
-		if (OriginalMissing(o_CreateSwapChain, logged, "IDXGIFactory::CreateSwapChain")) {
+		if (!OriginalPresent(o_CreateSwapChain, logged, "IDXGIFactory::CreateSwapChain")) {
 			return DXGI_ERROR_INVALID_CALL;
 		}
 		const HRESULT hr = o_CreateSwapChain(a_this, a_device, a_desc, a_out);
@@ -419,7 +420,7 @@ namespace
 		const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* a_fs, IDXGIOutput* a_output, IDXGISwapChain1** a_out)
 	{
 		static std::atomic_bool logged{ false };
-		if (OriginalMissing(o_CreateSwapChainForHwnd, logged, "IDXGIFactory2::CreateSwapChainForHwnd")) {
+		if (!OriginalPresent(o_CreateSwapChainForHwnd, logged, "IDXGIFactory2::CreateSwapChainForHwnd")) {
 			return DXGI_ERROR_INVALID_CALL;
 		}
 		const HRESULT hr = o_CreateSwapChainForHwnd(a_this, a_device, a_hwnd, a_desc, a_fs, a_output, a_out);
@@ -451,7 +452,7 @@ namespace
 	HRESULT WINAPI hk_CreateDXGIFactory(REFIID a_riid, void** a_out)
 	{
 		static std::atomic_bool logged{ false };
-		if (OriginalMissing(o_CreateDXGIFactory, logged, "dxgi!CreateDXGIFactory")) {
+		if (!OriginalPresent(o_CreateDXGIFactory, logged, "dxgi!CreateDXGIFactory")) {
 			return DXGI_ERROR_INVALID_CALL;
 		}
 		const HRESULT hr = o_CreateDXGIFactory(a_riid, a_out);
@@ -464,7 +465,7 @@ namespace
 	HRESULT WINAPI hk_CreateDXGIFactory1(REFIID a_riid, void** a_out)
 	{
 		static std::atomic_bool logged{ false };
-		if (OriginalMissing(o_CreateDXGIFactory1, logged, "dxgi!CreateDXGIFactory1")) {
+		if (!OriginalPresent(o_CreateDXGIFactory1, logged, "dxgi!CreateDXGIFactory1")) {
 			return DXGI_ERROR_INVALID_CALL;
 		}
 		const HRESULT hr = o_CreateDXGIFactory1(a_riid, a_out);
@@ -477,7 +478,7 @@ namespace
 	HRESULT WINAPI hk_CreateDXGIFactory2(UINT a_flags, REFIID a_riid, void** a_out)
 	{
 		static std::atomic_bool logged{ false };
-		if (OriginalMissing(o_CreateDXGIFactory2, logged, "dxgi!CreateDXGIFactory2")) {
+		if (!OriginalPresent(o_CreateDXGIFactory2, logged, "dxgi!CreateDXGIFactory2")) {
 			return DXGI_ERROR_INVALID_CALL;
 		}
 		const HRESULT hr = o_CreateDXGIFactory2(a_flags, a_riid, a_out);
